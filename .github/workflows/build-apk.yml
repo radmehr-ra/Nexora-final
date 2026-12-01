@@ -1,0 +1,81 @@
+
+name: Build Nexora APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract project
+        run: |
+          unzip Nexora-Android-Build-Ready.zip -d project
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK packages
+        run: |
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort | tail -n 1)"
+          yes | "$SDKMANAGER" --licenses
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Fix Java Kotlin compatibility
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          p = Path("project/NexoraAndroid/app/build.gradle.kts")
+          s = p.read_text()
+
+          block = """compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }"""
+
+          pattern = r'compileOptions\s*\{[^}]*\}'
+
+          if re.search(pattern, s):
+              s = re.sub(pattern, block, s, count=1)
+          else:
+              s, count = re.subn(
+                  r'android\s*\{',
+                  lambda m: m.group(0) + '\n    ' + block,
+                  s,
+                  count=1
+              )
+              if count == 0:
+                  raise Exception("Android configuration not found")
+
+          p.write_text(s)
+          print("Java target successfully set to 17")
+          PY
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        working-directory: project/NexoraAndroid
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nexora-Finance-APK
+          path: project/NexoraAndroid/app/build/outputs/apk/debug/app-debug.apk
