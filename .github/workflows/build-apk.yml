@@ -17,9 +17,36 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract project
+      - name: Extract Android Project
         run: |
-          unzip Nexora-Android-Build-Ready.zip -d project
+          ZIP_FILE="NEXORA-FINAL-v4-GitHub-Android-2.zip"
+
+          if [ ! -f "$ZIP_FILE" ]; then
+            echo "ERROR: ZIP file not found!"
+            ls -la
+            exit 1
+          fi
+
+          mkdir -p project
+          unzip -q "$ZIP_FILE" -d project
+
+          echo "Extracted files:"
+          find project -maxdepth 4 -type f | head -100
+
+      - name: Find Android Project
+        run: |
+          PROJECT_DIR=$(find "$GITHUB_WORKSPACE/project" \
+            -type f \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
+            -print -quit | xargs dirname)
+
+          if [ -z "$PROJECT_DIR" ] || [ ! -d "$PROJECT_DIR/app" ]; then
+            echo "ERROR: Android project not found inside ZIP"
+            find project -maxdepth 5 -type f
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Android project: $PROJECT_DIR"
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -27,19 +54,42 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK packages
-        run: |
-          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort | tail -n 1)"
-          yes | "$SDKMANAGER" --licenses
-          "$SDKMANAGER" --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Fix Java Kotlin compatibility
+      - name: Install SDK Packages
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" \
+            -type f -name sdkmanager | sort | tail -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses || true
+
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Fix Java Compatibility
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import os
           import re
 
-          p = Path("project/NexoraAndroid/app/build.gradle.kts")
+          root = Path(os.environ["PROJECT_DIR"])
+          p = root / "app" / "build.gradle.kts"
+
+          if not p.exists():
+              p = root / "app" / "build.gradle"
+
+          if not p.exists():
+              raise Exception("App build.gradle not found")
+
           s = p.read_text()
 
           block = """compileOptions {
@@ -58,11 +108,12 @@ jobs:
                   s,
                   count=1
               )
+
               if count == 0:
                   raise Exception("Android configuration not found")
 
           p.write_text(s)
-          print("Java target successfully set to 17")
+          print("Java compatibility set to 17")
           PY
 
       - name: Setup Gradle
@@ -71,11 +122,24 @@ jobs:
           gradle-version: '8.9'
 
       - name: Build APK
-        working-directory: project/NexoraAndroid
-        run: gradle --no-daemon assembleDebug
+        id: build
+        run: |
+          cd "$PROJECT_DIR"
+          gradle --no-daemon assembleDebug
+
+          APK=$(find app/build/outputs/apk/debug \
+            -type f -name "*.apk" -print -quit)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: APK was not generated"
+            exit 1
+          fi
+
+          echo "apk_path=$PROJECT_DIR/$APK" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: Nexora-Finance-APK
-          path: project/NexoraAndroid/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.build.outputs.apk_path }}
+          if-no-files-found: error
